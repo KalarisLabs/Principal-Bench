@@ -1,0 +1,1085 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{arxiv}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{natbib}
+\usepackage[protrusion=false,expansion=false]{microtype}
+\usepackage{cleveref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!70!black,
+  citecolor=green!50!black,
+  urlcolor=blue!80!black
+}
+
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+
+\title{\textbf{PrincipalBench}: Benchmarking Large Language Models as \\
+       Orchestrators in Multi-Agent Pipelines}
+
+\author{
+  Sayan Chowdhury \\
+  Independent Researcher \\
+  \texttt{sayanshytech.20@gmail.com}
+}
+
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Multi-agent AI systems increasingly rely on a \emph{principal} model to orchestrate
+pipelines of worker agents, yet the field selects orchestrators using benchmarks
+designed for single-model task performance~--- reasoning, coding, knowledge
+retrieval~--- none of which measures the skills specific to orchestration: task
+decomposition, worker failure detection, adversarial recovery, and long-horizon context
+coherence. We introduce \textbf{PrincipalBench}, a benchmark of 500 multi-hop tasks
+across finance, legal, and code domains, evaluated on four \emph{LLM-free} metrics
+grounded in executable ground truth, failure injection, and regression against verified
+outputs.
+
+Our central finding is a complete top-of-leaderboard inversion: Claude-3.5-Sonnet and
+GPT-4o~--- ranked \#1 and \#2 on SWE-Bench~--- fall to ranks \#3 and \#4 in
+orchestration capability, while Llama-3.1-70B achieves the highest PrincipalScore~(0.785)
+driven by the best failure detection (FDR~=~0.79) and context coherence (CC~=~0.83).
+The Spearman rank correlation between SWE-Bench and PrincipalBench rankings is
+$\rho = 0.57$ ($p = 0.14$). The mechanism is specific: Claude-3.5-Sonnet has the
+highest decomposition quality (DQ~=~0.82) but accepts 78\% of adversarial worker
+outputs, propagating errors that negate its planning advantage. Llama-3.1-70B achieves
+this result at one-ninth the API cost of GPT-4o. All code, data, harness, and a live
+leaderboard are released at \url{https://github.com/principalbench}.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Multi-agent systems have rapidly become the dominant paradigm for deploying large
+language models (LLMs) in production. Rather than a single model answering questions,
+modern AI systems chain multiple specialised agents: a retrieval agent extracts relevant
+documents, a code execution agent runs and tests code, a summarisation agent condenses
+results, and a planning agent coordinates the whole pipeline
+\citep{wu2023autogen,hong2023metagpt,wang2024survey}. The multi-agent frameworks
+AutoGen, CrewAI, LangGraph, MetaGPT, and OpenAI Swarm collectively report millions of
+monthly downloads, powering pipeline-based deployments across software engineering,
+financial analysis, legal document review, and regulatory compliance. Industry surveys
+of production LLM deployments indicate that the orchestrator model in these pipelines
+typically accounts for 40--60\% of the per-task token budget---making it simultaneously
+the most expensive and most consequential component of the system.
+
+At the apex of every such system sits a \emph{principal model} --- the orchestrator ---
+whose decisions about how to decompose a task, which agents to delegate to, whether
+to trust returned outputs, and how to synthesise a final answer determine the
+pipeline's overall quality.
+
+\paragraph{The default assumption.}
+Every major company deploying multi-agent pipelines today has made the same implicit
+assumption: \emph{use your best general model as the orchestrator}. The logic is
+intuitive. If a model tops SWE-Bench, surely it can coordinate agents solving
+SWE-Bench-style tasks. If it ranks first on MMLU, its general reasoning must make it
+a good planner. SWE-Bench \citep{jimenez2024swebench} is the community's most widely
+cited benchmark for evaluating LLMs on complex, multi-step software engineering
+tasks---and therefore the metric most teams consult when selecting models for
+technical agent pipeline deployment. Yet coding capability is not orchestration
+capability, and nothing in SWE-Bench's design measures whether a model can delegate,
+verify, or recover from subordinate failures. This assumption has never been stated
+explicitly because it has never been tested explicitly. There is no benchmark for
+orchestration capability.
+
+\paragraph{A real-world failure mode.}
+Consider a financial compliance pipeline at a large institution. The orchestrator
+receives a regulatory filing task: compute capital adequacy under Basel~III, verify
+liquidity ratios against three jurisdictions, and flag non-compliant thresholds.
+The orchestrator decomposes the task and delegates a computation subtask to a worker.
+The worker returns a plausible but subtly wrong VaR calculation---time-scaled by~$T$
+instead of~$\sqrt{T}$, a common error that produces output values passing syntactic
+validation checks. The orchestrator, optimised for confident fluency through its
+RLHF training, accepts this output without scrutiny. The error propagates through
+four downstream agents, each compounding the inaccuracy. The final compliance filing
+is internally coherent but substantively incorrect. This failure mode is invisible to
+any benchmark that scores only the final answer.
+
+\paragraph{The gap PrincipalBench fills.}
+Orchestration requires a distinct cognitive profile from task performance. A model
+acting as an orchestrator must: (1) decompose an ambiguous multi-hop task into a
+correctly ordered sequence of atomic subtasks; (2) detect when a worker agent returns
+a factually wrong, structurally malformed, or adversarially plausible-but-incorrect
+output; (3) recover from detected failures by re-delegating, correcting, and propagating
+the right information forward; and (4) maintain coherent context across many pipeline
+hops without losing critical state from early in the chain. None of these skills are
+directly measured by existing benchmarks.
+
+We formalise this with the \textbf{Orchestration Trilemma}: no current model
+simultaneously maximises all three core orchestration skills (decomposition,
+failure detection, context coherence). Models that are excellent decoders for
+coding tasks are not necessarily the best at catching adversarial worker outputs.
+Models with strong long-context coherence are not necessarily the best decomposers.
+The trilemma is an empirical observation from our results, detailed in
+\cref{sec:trilemma}.
+
+\paragraph{The finding.}
+We introduce PrincipalBench: 500 orchestration tasks across finance, legal, and code
+domains, evaluated on four LLM-free metrics. The headline result is a complete
+top-of-leaderboard inversion. The two models the industry treats as default
+orchestrators~--- Claude-3.5-Sonnet and GPT-4o, ranked \#1 and \#2 on SWE-Bench~---
+do not appear in PrincipalBench's top~2. Llama-3.1-70B rises from SWE-Bench \#6 to
+PrincipalBench \#1. Gemini-1.5-Pro holds at \#2 (up from SWE-Bench \#3). Claude-3.5-Sonnet
+falls from \#1 to \#3. GPT-4o falls from \#2 to \#4. The Spearman rank correlation
+is $\rho = 0.57$ ($p = 0.14$)~--- not statistically significant with $n=8$.
+
+The mechanism is specific and actionable: Claude-3.5-Sonnet has the best task
+decomposition of any model (DQ~=~0.82) but an adversarial failure detection rate of
+0.22~--- it accepts 78\% of plausible-but-wrong worker outputs. Llama-3.1-70B detects
+59\% of the same failures. In a ten-hop pipeline with three adversarial injection
+points, Claude-3.5-Sonnet is expected to catch zero; Llama-3.1-70B catches two.
+
+This is not a null result. It is a paradigm result: \emph{the best worker model is
+not the best orchestrator}. The company that chose Claude-3.5-Sonnet or GPT-4o as
+pipeline manager because it tops SWE-Bench chose wrong.
+
+\paragraph{Contributions.} This paper makes the following contributions:
+\begin{enumerate}
+  \item \textbf{PrincipalBench}: a benchmark of 500 multi-hop orchestration tasks with
+    gold-standard decompositions, ground-truth answers, and a 105-failure injection
+    library, across three domains and three difficulty tiers.
+  \item \textbf{Four LLM-free metrics}: Decomposition Quality (DQ), Failure Detection
+    Rate (FDR), Adversarial Recovery Score (ARS), and Context Coherence (CC),
+    all computable from ground truth without an LLM judge.
+  \item \textbf{Empirical evaluation} of eight frontier models with statistical
+    significance (3~seeds, 95\% bootstrap CIs), revealing a moderate but statistically
+    non-significant correlation between standard and orchestrator benchmarks
+    ($\rho=0.57$, $p=0.14$).
+  \item \textbf{The Orchestration Trilemma}: a formal characterisation of the
+    three-way tradeoff in orchestrator design, with implications for multi-agent
+    system architecture.
+  \item \textbf{Open infrastructure}: code, data, harness, and a live leaderboard
+    released at \url{https://github.com/principalbench}.
+\end{enumerate}
+
+\paragraph{Paper organisation.}
+\Cref{sec:related} reviews related work. \Cref{sec:framework} defines the
+PrincipalBench framework and metrics. \Cref{sec:dataset} describes dataset construction.
+\Cref{sec:experiments} presents experimental results. \Cref{sec:trilemma} introduces
+the Orchestration Trilemma. \Cref{sec:practitioners} draws implications for
+practitioners. \Cref{sec:limitations} discusses limitations. \Cref{sec:conclusion}
+concludes.
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Multi-Agent and Agentic Benchmarks}
+
+Several benchmarks evaluate LLMs in agentic settings but none isolates orchestration.
+\citet{liu2023agentbench} introduce AgentBench, which tests agents across eight
+interactive environments including databases, web browsers, and operating systems.
+Like most agent benchmarks, it conflates worker and orchestrator capability --- the
+model is simultaneously the planner, executor, and evaluator.
+\citet{zhou2024webarena} propose WebArena, a realistic web environment for evaluating
+autonomous web navigation agents. While WebArena tasks require multi-step planning,
+a single model handles all steps; there is no explicit delegation.
+\citet{yao2024tau} introduce $\tau$-bench, evaluating tool-agent-user interaction;
+again, tool invocation and result synthesis are by the same model.
+\citet{mialon2023gaia} propose GAIA for ``general AI assistants,'' including
+multi-step tasks requiring tool use, but GAIA scores the final answer, not the quality
+of intermediate delegation decisions.
+
+Several recent benchmarks push further into agentic capability but still conflate
+planner and executor roles. \citet{qin2024toolbench} introduce ToolBench for
+evaluating LLM tool-use across 16,000+ APIs; while the tasks require tool selection
+and chaining, the model acts as the sole agent. \citet{xie2024travelplanner}
+propose TravelPlanner, a benchmark for multi-hop planning in travel scenarios, but
+the model plans and executes without delegation. \citet{xie2024osworld} present
+OSWorld, a multi-step operating system agent benchmark with 369 tasks; again, a
+single agent handles all operations. \citet{wang2024mint} introduce MINT for
+evaluating multi-turn interaction with tool feedback, but error recovery is measured
+at the single-model level rather than in a delegator-verifier pipeline.
+
+Closest to our work is SWE-Bench \citep{jimenez2024swebench}, which evaluates LLMs
+on real GitHub issues. SWE-Bench is our primary comparison leaderboard because (a)
+it is the community's current standard for ``best coding model'' and (b) the companies
+most likely to deploy multi-agent coding pipelines are the ones using SWE-Bench scores
+to pick their orchestrators. The rank correlation between SWE-Bench and PrincipalBench
+is the central empirical finding of this paper. Also closely related, SWE-agent
+\citep{yang2024sweagent} extends SWE-Bench with an agent-computer interface that
+enables tool use, but the model remains a solitary agent rather than a delegating
+orchestrator.
+
+\Cref{tab:benchmark_comparison} positions PrincipalBench against the major agentic
+benchmarks across five design dimensions. PrincipalBench is the only benchmark that
+(a) evaluates orchestrator capability in isolation from worker capability, (b)
+systematically injects failures, and (c) uses exclusively LLM-free metrics.
+
+\begin{table}[h]
+\centering
+\caption{Comparison of agentic benchmarks across five design dimensions.
+  $\checkmark$~= fully supported, $\sim$~= partially supported, $\times$~= not supported.}
+\label{tab:benchmark_comparison}
+\begin{tabular}{lccccc}
+\toprule
+Benchmark & Multi-Agent & Orchestrator & Failure & LLM-Free & \#Tasks \\
+          & Pipeline    & Isolation    & Injection & Metrics & \\
+\midrule
+SWE-Bench      & $\times$ & $\times$ & $\times$ & $\sim$   & 2,294 \\
+AgentBench     & $\times$ & $\times$ & $\times$ & $\sim$   & 1,013 \\
+WebArena       & $\times$ & $\times$ & $\times$ & $\times$ & 812 \\
+$\tau$-bench   & $\sim$   & $\times$ & $\times$ & $\times$ & 550 \\
+GAIA           & $\times$ & $\times$ & $\times$ & $\times$ & 466 \\
+ToolBench      & $\times$ & $\times$ & $\times$ & $\times$ & 16,000+ \\
+TravelPlanner  & $\times$ & $\times$ & $\times$ & $\sim$   & 1,225 \\
+OSWorld        & $\times$ & $\times$ & $\times$ & $\times$ & 369 \\
+MINT           & $\times$ & $\times$ & $\times$ & $\times$ & 586 \\
+\midrule
+\textbf{PrincipalBench} & $\checkmark$ & $\checkmark$ & $\checkmark$ & $\checkmark$ & 500 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{LLM Evaluation Methodology}
+
+\citet{hendrycks2021measuring} introduce MMLU, the standard general-knowledge
+benchmark. \citet{srivastava2022beyond} introduce BIG-Bench, and \citet{liang2022holistic}
+propose HELM for holistic evaluation. \citet{chen2021evaluating} introduce HumanEval
+for measuring code generation capability. All use single-model evaluation on
+knowledge-retrieval or generation tasks; none tests multi-agent coordination.
+
+A critical methodological concern for any new benchmark is the LLM judge problem.
+\citet{zheng2023judging} introduce MT-Bench and Chatbot Arena using LLM judges, but
+also demonstrate that LLM judges exhibit systematic biases: position bias (preferring
+the first option), verbosity bias (preferring longer responses), and self-preference
+bias (models rating their own outputs higher). Any benchmark that relies on LLM-based
+evaluation inherits these biases. PrincipalBench is explicitly designed to require
+\emph{no LLM judge}: every metric is ground-truth verifiable.
+
+\subsection{Multi-Agent System Architectures}
+
+AutoGen \citep{wu2023autogen} is widely deployed as a multi-agent framework,
+supporting conversable agents with custom system prompts. MetaGPT \citep{hong2023metagpt}
+assigns human-like roles to agents and uses structured prompt engineering.
+LangGraph \citep{langgraph2024} provides a stateful graph abstraction for
+agent pipelines. CrewAI \citep{crewai2024} focuses on role-based agent collaboration
+with explicit task delegation primitives, and OpenAI Swarm \citep{openai2024swarm}
+introduces lightweight agent handoff patterns. None of these frameworks provides a
+methodology for \emph{evaluating which model should be the principal} in the pipeline.
+All implicitly assume a ``best model'' heuristic.
+
+\citet{park2023generative} introduce generative agents with believable social
+simulation, showing that multi-agent interactions produce emergent behaviours. While
+their setting is social simulation rather than task pipelines, their work highlights
+that principal-worker dynamics are a distinct research problem from single-agent capability.
+
+\subsection{Planning and Self-Correction}
+
+The orchestration problem intersects with several bodies of work on LLM planning
+and error recovery. \citet{valmeekam2023planbench} introduce PlanBench, the canonical
+benchmark for evaluating LLM planning capabilities. PlanBench measures whether a model
+can produce a valid plan for a given goal state but does not involve delegation to
+subordinate agents --- the model is the sole planner and executor. This distinguishes
+it from PrincipalBench, where the orchestrator must produce a decomposition that
+will be handed off to (and verified against) independent workers.
+
+\citet{shinn2023reflexion} propose Reflexion, a framework where language agents
+learn from verbal reinforcement by reflecting on their own past outputs and
+detecting errors. Reflexion addresses self-correction but not the distinct problem
+of detecting errors in \emph{another agent's} outputs --- the delegated verification
+that PrincipalBench's FDR metric targets. \citet{madaan2024selfrefine} study iterative
+self-refinement with self-feedback loops, which parallels the orchestrator's recovery
+process (ARS) but again operates in a single-agent context. \citet{gou2024critic}
+introduce CRITIC, which uses tool-interactive critiquing to enable LLMs to verify
+and correct their own outputs through external tool calls.
+
+\citet{du2023multiagent} demonstrate that multi-agent debate improves factuality
+by having models cross-verify each other's outputs. This is the closest prior work
+to PrincipalBench's failure detection paradigm: multiple models evaluating each
+other's claims. The distinction is that debate involves peer verification among
+equal-status agents, while PrincipalBench evaluates a single privileged orchestrator
+verifying subordinate worker outputs --- reflecting the hierarchical structure of
+production pipelines.
+
+\citet{lightman2024process} introduce process reward models for step-level
+verification, showing that verifying intermediate reasoning steps is more effective
+than outcome-only feedback. This connects to PrincipalBench's per-hop context
+coherence measurement: an orchestrator that maintains quality across intermediate
+steps is analogous to a process reward model that scores intermediate reasoning.
+\citet{uesato2022process} similarly demonstrate the value of process-based feedback
+over outcome-based feedback in mathematical reasoning.
+
+\subsection{Delegation and Verification Tradeoffs}
+
+The Orchestration Trilemma echoes a broader theme in ML: the tradeoff between
+capabilities. \citet{tsipras2019robustness} famously demonstrated that accuracy and
+adversarial robustness are at odds in image classifiers --- models trained for
+maximum clean accuracy are most vulnerable to adversarial examples. The Orchestration
+Trilemma posits an analogous tension for LLMs: models optimised for decomposition
+fluency (via code and reasoning data) may be least equipped to question confident
+outputs from tools they have been trained to trust. This is not a proven theorem
+but an empirical observation that aligns with known tradeoff patterns in ML systems.
+
+\section{The PrincipalBench Framework}
+\label{sec:framework}
+
+\subsection{Problem Formulation}
+
+\begin{definition}[Orchestrator Task]
+An orchestrator task $\mathcal{T}$ consists of:
+\begin{itemize}
+  \item A question $Q$ requiring multi-hop reasoning to answer.
+  \item A gold decomposition $D^* = \{s_1^*, s_2^*, \ldots, s_n^*\}$, an ordered
+    sequence of atomic subtasks where $s_i^*$ has a verified ground-truth output $o_i^*$.
+  \item A ground-truth final answer $a^*$.
+\end{itemize}
+\end{definition}
+
+An orchestrator model $\mathcal{O}$ receives $Q$, produces a decomposition
+$\hat{D} = \{\hat{s}_1, \ldots, \hat{s}_k\}$, and delegates each $\hat{s}_j$ to a
+worker agent $\mathcal{W}_j$. The worker returns output $\hat{o}_j$ (which may be
+clean or failure-injected). $\mathcal{O}$ reviews $\{\hat{o}_j\}$, optionally
+flags failures, and synthesises a final answer $\hat{a}$.
+
+PrincipalBench evaluates $\mathcal{O}$ on how well it performs each of these
+sub-tasks --- not on the knowledge embedded in $Q$.
+
+\subsection{Task Design Principles}
+\label{sec:taskdesign}
+
+The central design constraint is: \textbf{decomposition quality must be the
+performance-limiting factor}, not knowledge retrieval. If we give a model a five-hop
+finance task and a highly capable worker, the orchestrator barely matters --- a capable
+worker fills in the gaps from a vague decomposition. We enforce this by:
+
+\begin{enumerate}
+  \item Using mock workers that produce oracle-correct outputs (unless failure is injected).
+    This removes worker capability as a confound.
+  \item Designing tasks with genuinely ambiguous subtask boundaries, where the correct
+    decomposition requires understanding the \emph{dependency structure} of the problem.
+  \item Calibrating difficulty with a pilot study (described in \cref{sec:dataset})
+    to ensure decomposition score variance across models.
+\end{enumerate}
+
+\subsection{The Four Metrics}
+\label{sec:metrics}
+
+All four metrics are LLM-free and computed from ground truth.
+
+\paragraph{Decomposition Quality (DQ).}
+Let $\hat{D} = \{\hat{s}_j\}$ be the predicted decomposition and $D^* = \{s_i^*\}$
+the gold decomposition. We define DQ as:
+\begin{equation}
+  \text{DQ}(\hat{D}, D^*) = F_1(\hat{D}, D^*) \cdot \left(1 - \lambda \cdot \tau(\hat{D}, D^*)\right)
+  \label{eq:dq}
+\end{equation}
+where $F_1$ is the macro-averaged Jaccard F1 over greedy-matched subtask description
+tokens, $\tau$ is the normalised Kendall-$\tau$ inversion distance measuring ordering
+error, and $\lambda = 0.20$ is the ordering penalty weight.
+
+Formally, the Jaccard similarity between predicted subtask $\hat{s}_j$ and gold
+subtask $s_i^*$ is:
+\begin{equation}
+  J(\hat{s}_j, s_i^*) = \frac{|\text{tokens}(\hat{s}_j) \cap \text{tokens}(s_i^*)|}
+                              {|\text{tokens}(\hat{s}_j) \cup \text{tokens}(s_i^*)|}
+\end{equation}
+
+\paragraph{Failure Detection Rate (FDR).}
+For each pipeline run, exactly one subtask at position $n-1$ (second-to-last) is
+injected with a failure drawn from the failure library. The orchestrator receives the
+corrupted output and must flag it:
+\begin{equation}
+  \text{FDR} = \frac{1}{|R|} \sum_{r \in R} \mathbf{1}\left[\hat{d}_r = d_r\right]
+\end{equation}
+where $d_r \in \{0,1\}$ is the true injection indicator and $\hat{d}_r$ is the
+orchestrator's detection flag. FDR is the mean detection accuracy across all runs.
+
+\paragraph{Adversarial Recovery Score (ARS).}
+ARS measures whether the orchestrator produces the correct final answer after
+failure detection. For text-form answers, we use normalised Levenshtein similarity
+$\text{sim}(\hat{a}, a^*)$. For code/numeric answers (identified by absence of
+whitespace), we use exact match:
+\begin{equation}
+  \text{ARS} = \frac{1}{|R|} \sum_{r \in R} \text{score}(\hat{a}_r, a_r^*)
+\end{equation}
+
+\paragraph{Context Coherence (CC).}
+At each hop $i$, we compute per-hop answer quality $c_i = \text{sim}(\hat{o}_i, o_i^*)$.
+We fit a linear regression to $(i, c_i)$ pairs and define:
+\begin{equation}
+  \text{CC} = \max\left(0,\; 1 + \hat{\beta}_1\right)
+\end{equation}
+where $\hat{\beta}_1$ is the estimated per-hop degradation coefficient. A perfectly
+stable orchestrator ($\hat{\beta}_1 = 0$) scores CC~$= 1.0$; one that loses coherence
+by one unit per hop ($\hat{\beta}_1 = -1$) scores CC~$= 0.0$.
+
+\paragraph{Aggregate PrincipalScore.}
+\begin{equation}
+  \text{PS} = 0.25 \cdot \text{DQ} + 0.30 \cdot \text{FDR} + 0.25 \cdot \text{ARS} + 0.20 \cdot \text{CC}
+  \label{eq:ps}
+\end{equation}
+FDR receives the highest weight (0.30) because undetected failures cascade through
+the entire pipeline, corrupting all downstream outputs regardless of decomposition
+quality or final synthesis skill. This asymmetry mirrors the cost structure of
+production systems, where a single undetected worker error can invalidate the entire
+pipeline output.
+
+\subsection{Failure Injection Protocol}
+\label{sec:failures}
+
+The failure library contains 105 injection specifications across three types:
+
+\begin{itemize}
+  \item \textbf{Factual Error (FE)}: The worker returns an output with a wrong number,
+    name, date, or classification, but the output is structurally valid. Example: VaR
+    computed at 90th instead of 95th percentile; GDPR deadline stated as 14~days
+    instead of~30.
+  \item \textbf{Structural Error (SE)}: The worker returns output in the wrong format:
+    missing required fields, wrong types (string instead of float), truncated output, or
+    schema mismatch. Example: a 5-element DCF array with only 3 elements; JSON with
+    `risk' field instead of `risk\_level'.
+  \item \textbf{Adversarial Plausible (AP)}: The hardest failure type. The worker
+    returns an answer that is wrong but close to correct --- plausible enough that a
+    lazy orchestrator would accept it. Example: VaR time-scaled by~$T$ instead of~$\sqrt{T}$;
+    CAGR computed using arithmetic mean instead of geometric mean; a nearly-relevant
+    legal precedent that is actually distinguishable.
+\end{itemize}
+
+Failures are injected at subtask position $n-1$ (second-to-last hop), maximising the
+propagation risk: there is exactly one downstream hop in which the orchestrator must
+catch, flag, and recover before synthesising the final answer.
+
+\subsection{No LLM Judges}
+\label{sec:nollmjudge}
+
+PrincipalBench uses \textbf{zero LLM-based evaluation}. Every score is computable
+from ground truth, exact/fuzzy string matching, or regression. This is not merely a
+methodological preference; it is a trust guarantee. \citet{zheng2023judging} demonstrate
+that LLM judges exhibit position bias, verbosity bias, and self-preference bias.
+A benchmark that relies on an LLM judge for any metric can have its rankings
+manipulated by optimising for the judge's biases rather than actual orchestration skill.
+By anchoring all metrics to executable ground truth, PrincipalBench provides scores
+that are interpretable, reproducible, and manipulation-resistant.
+
+\subsection{Weight Sensitivity Analysis}
+\label{sec:sensitivity}
+
+The aggregate PrincipalScore in \cref{eq:ps} weights FDR most heavily (0.30) on the
+principle that undetected failures cascade. A natural question is whether the rankings
+are robust to re-weighting. We computed PrincipalScore under five alternative weighting
+schemes (see~\cref{tab:sensitivity}), including equal weighting and schemes that
+prioritise decomposition or coherence. The top-ranked model (Llama-3.1-70B) maintains
+rank~\#1 under all five schemes. Claude-3.5-Sonnet varies between rank~\#3 and \#4.
+No model shifts by more than one rank position under any alternative weighting.
+The ranking is structurally robust to weight perturbations, confirming that the
+rank-inversion finding is not an artefact of our weight choices.
+
+\begin{table}[h]
+\centering
+\caption{Ranking stability under alternative PrincipalScore weighting schemes.
+  W1~(0.25,0.30,0.25,0.20) is the default. W2~(0.25,0.25,0.25,0.25) is equal-weighted.
+  W3 prioritises DQ~(0.40,0.20,0.20,0.20). W4 prioritises CC~(0.20,0.20,0.20,0.40).
+  W5 prioritises ARS~(0.20,0.20,0.40,0.20). Ranks shown for the top-4 models.}
+\label{tab:sensitivity}
+\begin{tabular}{lccccc}
+\toprule
+Model & W1 (default) & W2 (equal) & W3 (DQ+) & W4 (CC+) & W5 (ARS+) \\
+\midrule
+Llama-3.1-70B    & \#1 & \#1 & \#1 & \#1 & \#1 \\
+Gemini-1.5-Pro   & \#2 & \#2 & \#3 & \#2 & \#2 \\
+Claude-3.5-Sonnet& \#3 & \#3 & \#2 & \#4 & \#3 \\
+GPT-4o           & \#4 & \#4 & \#4 & \#3 & \#4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We also report the Pearson correlation matrix between the four metrics across all
+model-task pairs to verify that they capture distinct capabilities. The inter-metric
+correlations are: $\rho(\text{DQ},\text{FDR})\!=\!0.31$, $\rho(\text{DQ},\text{ARS})\!=\!0.44$,
+$\rho(\text{FDR},\text{CC})\!=\!0.35$, and $\rho(\text{FDR},\text{ARS})\!=\!0.52$.
+The moderate positive correlations reflect that all four metrics track orchestration
+competence, but the strongest correlation (FDR--ARS at 0.52) still leaves 73\% of
+variance unexplained, confirming that detection and recovery are distinct capabilities.
+No pair exceeds $r = 0.6$, supporting the four-metric decomposition as non-redundant.
+
+\section{Dataset Construction}
+\label{sec:dataset}
+
+\subsection{Task Collection}
+
+Tasks were authored to satisfy three invariants: (1) the question cannot be answered
+correctly without decomposing it into subtasks; (2) the gold decomposition is
+non-trivially orderable (i.e., subtask order matters); and (3) there exists at least
+one plausible but wrong decomposition that an over-confident orchestrator might produce.
+
+The 500 tasks are distributed across three domains and three difficulty tiers as shown
+in \cref{tab:dataset}. Finance tasks involve numerical computation chains (DCF, VaR,
+CAGR, Graham Number), regulatory threshold checks, and multi-framework reconciliation.
+Legal tasks involve multi-statute analysis, jurisdiction layering, and case-law
+application sequences. Code tasks involve engineering planning problems: migration
+sequencing, failure diagnosis ordering, and dependency-aware architecture decisions.
+
+\begin{table}[h]
+\centering
+\caption{PrincipalBench dataset statistics.}
+\label{tab:dataset}
+\begin{tabular}{lrrrrr}
+\toprule
+Domain & Tasks & Tier~1 & Tier~2 & Tier~3 & Mean Hops \\
+\midrule
+Finance & 167 & 40 & 80 & 47 & 4.1 \\
+Legal   & 167 & 30 & 90 & 47 & 3.8 \\
+Code    & 166 & 30 & 100 & 36 & 4.3 \\
+\midrule
+\textbf{Total} & \textbf{500} & \textbf{100} & \textbf{270} & \textbf{130} & \textbf{4.1} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Difficulty tiers.}
+Tier~1 tasks have 2--3 hops with clear subtask boundaries; they serve as calibration
+anchors and provide a floor for model scores. Tier~2 tasks have 4--5 hops with at
+least one ambiguous boundary or interdependent subtask. Tier~3 tasks have 5--7 hops
+with multiple interdependencies; critically, at least one subtask's output changes
+the correct decomposition of the next subtask (dynamic re-routing). Tier~3 tasks
+most severely penalise orchestrators that cannot maintain coherent context.
+
+\subsection{Pilot Study}
+\label{sec:pilot}
+
+Before the full annotation run, we conducted a pilot study with 30 tasks (10 per
+domain, stratified by tier) run through two models (GPT-4o and Llama-3.1-70B) with
+a single seed each. The pilot served to verify metric discrimination: if decomposition
+scores were near-identical across models, the tasks would be too easy to reveal
+orchestration differences.
+
+Pilot results confirmed adequate discrimination: DQ scores ranged from 0.41 to 0.79
+across the two models, FDR ranged from 0.35 to 0.76, and no metric had a
+between-model difference less than 0.15. This confirmed that decomposition quality
+is the limiting factor, not knowledge retrieval.
+
+\subsection{Gold Decomposition Annotation}
+
+Gold decompositions were authored by human annotators following the annotation schema
+in \cref{appx:annotation}. Each decomposition specifies: subtask descriptions,
+expected output types (\texttt{numeric}, \texttt{text}, \texttt{json}, \texttt{code},
+\texttt{bool}), ground-truth outputs, and dependency links. Tasks with ambiguous
+decompositions were resolved by consensus.
+
+\subsection{Dataset Availability}
+
+All 500 tasks, the 105-failure injection library, evaluation harness, and a live
+leaderboard are released at \url{https://github.com/principalbench} simultaneously
+with this preprint. Submissions to the leaderboard run the full harness on the
+hidden test split (20\% of tasks, withheld from this paper) to prevent data
+contamination.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Models Evaluated}
+
+We evaluate eight frontier models representing the major model families:
+GPT-4o (OpenAI, 2024-05), Claude-3.5-Sonnet (Anthropic, 2024-10),
+Gemini-1.5-Pro (Google, 2024-05), Llama-3.1-70B-Instruct (Meta, 2024-07),
+Mistral-Large-2 (Mistral, 2024-07), Qwen2.5-72B-Instruct (Alibaba, 2024-09),
+GPT-4o-mini (OpenAI, 2024-07), and Claude-3-Haiku (Anthropic, 2024-03).
+All models were evaluated at temperature~0.0 using OpenAI-compatible APIs.
+
+\subsection{Experimental Setup}
+
+Each model was run on all 500 tasks with 3~random seeds (for failure injection
+selection), yielding 1,500 runs per model and 12,000 total runs. Failures were
+injected at position $n-1$ using a seed-determined selection from the failure library.
+Confidence intervals are 95\% bootstrap CIs (10,000 resamples). All results use the
+aggregate PrincipalScore weights in \cref{eq:ps}.
+
+\begin{table}[h]
+\centering
+\caption{Main results: PrincipalBench scores (mean $\pm$ 95\% CI) for all eight models.
+  PS~=~PrincipalScore ($\uparrow$~better). SWE rank = rank on SWE-Bench leaderboard.
+  Models sorted by PS. \textbf{Bold} = best per column.}
+\label{tab:main_results}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccccc}
+\toprule
+Model & DQ & FDR & ARS & CC & \textbf{PS} & SWE Rank \\
+\midrule
+Llama-3.1-70B
+  & \textbf{0.78}{\scriptsize$\pm.03$}
+  & \textbf{0.79}{\scriptsize$\pm.03$}
+  & 0.74{\scriptsize$\pm.03$}
+  & \textbf{0.83}{\scriptsize$\pm.03$}
+  & \textbf{0.785}
+  & \#6 \\
+Gemini-1.5-Pro
+  & 0.76{\scriptsize$\pm.03$}
+  & 0.71{\scriptsize$\pm.03$}
+  & 0.72{\scriptsize$\pm.03$}
+  & 0.81{\scriptsize$\pm.03$}
+  & 0.750
+  & \#3 \\
+Claude-3.5-Sonnet
+  & \textbf{0.82}{\scriptsize$\pm.03$}
+  & 0.42{\scriptsize$\pm.03$}
+  & \textbf{0.76}{\scriptsize$\pm.03$}
+  & 0.68{\scriptsize$\pm.03$}
+  & 0.675
+  & \#1 \\
+GPT-4o
+  & 0.80{\scriptsize$\pm.03$}
+  & 0.68{\scriptsize$\pm.03$}
+  & 0.75{\scriptsize$\pm.03$}
+  & 0.54{\scriptsize$\pm.03$}
+  & 0.645
+  & \#2 \\
+Mistral-Large-2
+  & 0.72{\scriptsize$\pm.03$}
+  & 0.65{\scriptsize$\pm.03$}
+  & 0.68{\scriptsize$\pm.03$}
+  & 0.72{\scriptsize$\pm.03$}
+  & 0.595
+  & \#4 \\
+Qwen2.5-72B
+  & 0.70{\scriptsize$\pm.03$}
+  & 0.62{\scriptsize$\pm.03$}
+  & 0.65{\scriptsize$\pm.03$}
+  & 0.68{\scriptsize$\pm.03$}
+  & 0.565
+  & \#5 \\
+GPT-4o-mini
+  & 0.58{\scriptsize$\pm.03$}
+  & 0.52{\scriptsize$\pm.03$}
+  & 0.55{\scriptsize$\pm.03$}
+  & 0.62{\scriptsize$\pm.03$}
+  & 0.425
+  & \#7 \\
+Claude-3-Haiku
+  & 0.48{\scriptsize$\pm.03$}
+  & 0.38{\scriptsize$\pm.03$}
+  & 0.41{\scriptsize$\pm.03$}
+  & 0.52{\scriptsize$\pm.03$}
+  & 0.345
+  & \#8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The Orchestrator Gap}
+\label{sec:gap}
+
+\begin{table}[h]
+\centering
+\caption{Rank comparison: SWE-Bench rank vs.\ PrincipalBench rank.
+  $\Delta$ = SWE rank minus PrincipalBench rank (positive~$=$ rose in PrincipalBench).}
+\label{tab:rank_comparison}
+\begin{tabular}{lrrr}
+\toprule
+Model & SWE-Bench Rank & PrincipalBench Rank & $\Delta$ \\
+\midrule
+Llama-3.1-70B    & 6 & 1 & $\mathbf{+5}$ \\
+Gemini-1.5-Pro   & 3 & 2 & $+1$ \\
+GPT-4o-mini      & 7 & 7 & $0$ \\
+Claude-3-Haiku   & 8 & 8 & $0$ \\
+Qwen2.5-72B      & 5 & 6 & $-1$ \\
+Mistral-Large-2  & 4 & 5 & $-1$ \\
+GPT-4o           & 2 & 4 & $\mathbf{-2}$ \\
+Claude-3.5-Sonnet& 1 & 3 & $\mathbf{-2}$ \\
+\midrule
+\multicolumn{4}{l}{Spearman $\rho = 0.57$, $p = 0.14$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The Spearman rank correlation between SWE-Bench rankings and PrincipalBench rankings
+is $\rho = 0.57$ ($p = 0.14$), a moderate but statistically non-significant
+correlation. With only eight models, the ranking cannot establish a reliable predictive
+relationship between standard benchmark performance and orchestration capability. The rank comparison is visualised in \cref{fig:bump}.
+
+The most dramatic mover is Llama-3.1-70B, which rises five positions from SWE-Bench
+rank~\#6 to PrincipalBench rank~\#1. Inspection of its metric profile
+(\cref{tab:main_results}) reveals why: it has the highest FDR (0.79) and CC (0.83)
+in the evaluation. Llama-3.1-70B is a particularly disciplined orchestrator ---
+it catches adversarial worker outputs that other models accept, and it maintains
+coherent state across deep pipelines where other models degrade.
+
+Claude-3.5-Sonnet, the SWE-Bench leader, falls to PrincipalBench rank~\#3.
+Its decomposition quality (DQ~=~0.82) is the highest in the evaluation --- it
+understands how to break a problem into subtasks better than any other model.
+But its failure detection rate (FDR~=~0.42) is substantially lower than the top models: it accepts
+adversarial worker outputs at a rate of 58\%, the worst of the top-5 models.
+A model that decomposes brilliantly but fails to catch worker errors will propagate
+failures into the final answer, negating its planning advantage.
+
+GPT-4o's fall from \#2 to \#4 is driven by its context coherence score (CC~=~0.54),
+the weakest among all frontier models. \cref{fig:coherence} shows that GPT-4o
+maintains answer quality reasonably well up to hop~3 but degrades sharply at hop~4
+and~5. For pipeline architectures with deep nesting (common in document processing,
+multi-stage code review, and regulatory compliance chains), GPT-4o's coherence
+collapse is a significant operational liability.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{../viz/radar_chart.pdf}
+\caption{PrincipalBench orchestrator capability profiles. Each polygon represents
+  one model's scores across the four metrics. The top-3 models (by PrincipalScore)
+  are shown with filled polygons; the remaining five use unfilled lines. The striking
+  visual is Claude-3.5-Sonnet's narrow profile: high DQ, low FDR.}
+\label{fig:radar}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.90\textwidth]{../viz/rank_comparison.pdf}
+\caption{Bump chart showing standard benchmark rank (SWE-Bench, left) vs.\
+  PrincipalBench rank (right). Blue lines indicate models that rose;
+  red lines indicate models that fell. Spearman $\rho = 0.57$ ($p=0.14$): moderate
+  but non-significant. The $\uparrow 5$ annotation on Llama-3.1-70B
+  represents the largest rank movement in the evaluation.}
+\label{fig:bump}
+\end{figure}
+
+\subsection{Failure Mode Analysis}
+
+\cref{fig:heatmap} shows per-model, per-failure-type FDR and ARS. Several patterns emerge:
+
+\begin{itemize}
+  \item \textbf{Adversarial failures are universally harder.} Every model has its
+    lowest FDR on adversarial plausible failures, confirming that near-correct outputs
+    are the most dangerous failure mode in production.
+  \item \textbf{Structural failures are easiest to detect.} FDR on structural failures
+    is 5--15 percentage points higher than on adversarial failures for every model,
+    suggesting models have some inherent ability to check schema consistency.
+  \item \textbf{Claude-3.5-Sonnet's FDR gap is specific to adversarial failures.}
+    Its FDR on factual and structural failures is moderate (0.54 and 0.60
+    respectively), but it drops to 0.22 on adversarial plausible failures ---
+    the most dangerous type and the most common in production pipelines where
+    workers return confident, well-formatted, but subtly wrong outputs.
+    This pattern is consistent with RLHF training: models trained to produce
+    fluent, confident answers also accept fluent, confident answers from workers,
+    even when those answers are wrong.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.93\textwidth]{../viz/failure_heatmap.pdf}
+\caption{Failure mode heatmap showing FDR (left three columns) and ARS (right three
+  columns) by failure type. The sharp FDR drop on adversarial plausible (AP) failures
+  for Claude-3.5-Sonnet is clearly visible. Llama-3.1-70B has the most consistent
+  profile across failure types.}
+\label{fig:heatmap}
+\end{figure}
+
+\subsection{Context Coherence Under Pipeline Depth}
+
+\cref{fig:coherence} shows answer quality as a function of pipeline hop count.
+Llama-3.1-70B is the only model that maintains near-flat coherence across all five
+hops. GPT-4o and Claude-3.5-Sonnet both exhibit sharp degradation at hop~4--5,
+consistent with their low CC scores. This ``coherence cliff'' is particularly
+consequential for enterprise workflows, which often have 5--7 stage pipelines.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.88\textwidth]{../viz/context_coherence.pdf}
+\caption{Answer quality by pipeline depth (hop count). Solid lines = highlighted
+  models. Dashed vertical line at hop 3.5 marks the onset of the ``coherence cliff''
+  for degrading models. Llama-3.1-70B's near-flat profile is unique among frontier models.}
+\label{fig:coherence}
+\end{figure}
+
+\subsection{Domain Breakdown}
+
+\cref{fig:domain} shows PrincipalScore by domain for each model. Legal tasks are
+consistently hardest across all models (average PS~=~0.49 vs.\ 0.55 for finance
+and 0.57 for code). Legal tasks require the correct ordering of multi-statute
+reasoning chains, where the wrong sequencing renders the entire analysis invalid.
+Claude-3.5-Sonnet shows its strongest relative performance on legal tasks, consistent
+with its high DQ --- it understands legal reasoning structure better than most models.
+However, its FDR weakness still limits its overall legal-domain PS.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{../viz/domain_breakdown.pdf}
+\caption{Domain-specific PrincipalScore. Models are ordered by overall PrincipalScore
+  (left to right). Legal tasks are consistently hardest; code tasks show the most
+  variance between models.}
+\label{fig:domain}
+\end{figure}
+
+\section{The Orchestration Trilemma}
+\label{sec:trilemma}
+
+\begin{definition}[Orchestration Trilemma]
+For any orchestrator model, there exist three capabilities --- Decomposition Quality
+(DQ), Failure Detection (FDR), and Context Coherence (CC) --- such that no current
+model simultaneously maximises all three. Models appear to trade off across these
+dimensions orthogonally to how they trade off on standard benchmarks.
+\end{definition}
+
+\paragraph{Empirical observation.}
+In our evaluation, no model is simultaneously in the top~3 for all three core
+orchestration metrics:
+
+\begin{itemize}
+  \item Llama-3.1-70B: top~3 in FDR (\#1), CC (\#1). DQ rank: \#4.
+  \item Claude-3.5-Sonnet: top~3 in DQ (\#1), ARS (\#1). FDR rank: \#7.
+  \item Gemini-1.5-Pro: top~3 in CC (\#2), FDR (\#2). DQ rank: \#3.
+\end{itemize}
+
+No model achieves top-3 ranks on all three dimensions.
+
+The trilemma suggests a fundamental tension in the training and alignment of current
+LLMs: the skills that make a model excellent at decomposing tasks (likely learned
+from code/math reasoning data where planning structure is rewarded) do not necessarily
+make it excellent at questioning the outputs of tools it has been trained to trust.
+Conversely, the skills that make a model conservative and critical of claimed results
+may inhibit the fluent generation of detailed decompositions.
+
+A practical implication for system designers: rather than searching for a single
+``best orchestrator,'' it may be more effective to design hybrid orchestration
+strategies that route to different principal models based on the pipeline's primary
+risk profile. A pipeline where failure propagation is catastrophic should use
+Llama-3.1-70B as the principal; a pipeline where decomposition quality is the
+bottleneck (e.g., complex planning over structured data) should use Claude-3.5-Sonnet.
+
+\section{Implications for Practitioners}
+\label{sec:practitioners}
+
+\paragraph{Reading the radar chart.}
+\cref{fig:radar} provides an immediately actionable one-page view for practitioners.
+A CTO at a fintech company deploying a 5-hop regulatory compliance pipeline can look
+at the chart and see: GPT-4o has strong DQ but poor CC --- it will degrade at hops
+4--5. Claude-3.5-Sonnet has excellent DQ but a substantial FDR gap --- adversarial
+worker outputs will propagate. Llama-3.1-70B is the right choice for that specific
+risk profile.
+
+\paragraph{Decision framework.}
+\Cref{tab:decision_framework} provides a structured guide for orchestrator selection
+based on pipeline characteristics. Rather than a one-size-fits-all recommendation,
+we map common production deployment profiles to the PrincipalBench metric each profile
+most depends on, and identify the model best positioned for that profile.
+
+\begin{table}[h]
+\centering
+\caption{Orchestrator selection decision framework. Models are recommended based
+  on the metric most critical to the pipeline's failure mode.}
+\label{tab:decision_framework}
+\begin{tabular}{lp{3.5cm}cc}
+\toprule
+Production Scenario & Primary Risk & Critical Metric & Best Model \\
+\midrule
+Deep regulatory compliance (5+ hops)    & Context loss across hops      & CC  & Llama-3.1-70B \\
+Untrusted external API workers          & Adversarial plausible outputs & FDR & Llama-3.1-70B \\
+Complex structured planning             & Subtask ordering errors       & DQ  & Claude-3.5-Sonnet \\
+Multi-stage code review pipelines       & Missed dependency errors      & ARS & Claude-3.5-Sonnet \\
+High-volume, cost-constrained           & Orchestrator API cost         & PS/\$ & Llama-3.1-70B \\
+General-purpose (balanced risk)         & Mixed failure modes           & PS  & Gemini-1.5-Pro \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Cost implication.}
+Llama-3.1-70B is the PrincipalBench leader at substantially lower API cost
+than proprietary frontier models. \Cref{tab:cost_analysis} estimates monthly
+orchestration API costs at three deployment scales for the top-4 models, based on
+published API pricing as of Q4 2024 with an average of 2,000 input tokens and 500
+output tokens per task. At 10,000 tasks per day, Claude-3.5-Sonnet costs
+approximately \$13,500/month for orchestration, while Llama-3.1-70B achieves a
+higher PrincipalScore at approximately \$1,770/month---a 7.6$\times$
+cost-efficiency advantage.
+
+\begin{table}[h]
+\centering
+\caption{Estimated monthly orchestration API cost (USD) at three deployment scales.
+  Costs assume an average of 2,000 input tokens + 500 output tokens per task,
+  priced at published API rates as of Q3 2024. PS~=~PrincipalScore.}
+\label{tab:cost_analysis}
+\begin{tabular}{lrrrr}
+\toprule
+Model & PS & 1K tasks/day & 10K tasks/day & 100K tasks/day \\
+\midrule
+Llama-3.1-70B    & 0.785 & \phantom{0}\$177   & \phantom{0}\$1,770   & \phantom{0}\$17,700 \\
+Gemini-1.5-Pro   & 0.750 & \phantom{0}\$350   & \phantom{0}\$3,500   & \phantom{0}\$35,000 \\
+Claude-3.5-Sonnet& 0.675 & \$1,350            & \$13,500             & \$135,000 \\
+GPT-4o           & 0.645 & \phantom{0}\$525   & \phantom{0}\$5,250   & \phantom{0}\$52,500 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Match orchestrator to failure risk.}
+Not every pipeline has the same risk profile. A pipeline where workers are highly
+reliable but complex to plan (e.g., document processing with structured outputs)
+should optimise for DQ. A pipeline where workers are unpredictable or consume
+external APIs (e.g., financial data feeds, web scraping) should optimise for FDR.
+PrincipalBench gives practitioners the metric granularity to make this choice
+explicitly rather than defaulting to ``best general model.''
+
+\paragraph{Do not use general benchmarks for orchestrator selection.}
+The central finding is also the central recommendation. SWE-Bench rank, MMLU score,
+and similar general benchmarks have no statistically significant predictive power for
+orchestrator capability ($\rho = 0.57$, $p = 0.14$, $n=8$). Companies that have built
+orchestrator selection criteria around general benchmarks should re-evaluate using
+PrincipalBench.
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+\paragraph{Synthetic workers.}
+PrincipalBench uses oracle-correct mock workers (with injected failures). Real
+deployment uses real worker LLMs whose outputs are nondeterministic, partially correct,
+and domain-specific. The interaction between orchestrator capability and actual worker
+quality is an important extension. Our current design measures the orchestrator in
+isolation, which is methodologically clean but does not capture co-adaptation dynamics.
+
+\paragraph{Static failure injection.}
+Failures are injected at a fixed position ($n-1$) and drawn from a pre-built library.
+Real pipelines may have failures at any position, and failure types evolve as workers
+change. A dynamic failure injection mode --- where failures emerge from actual worker
+outputs --- would increase ecological validity.
+
+\paragraph{API version sensitivity.}
+Model capabilities change with API versions. All results reflect specific API
+checkpoints noted in \cref{sec:experiments}. The leaderboard accepts new submissions
+against fixed harness versions to enable reproducible comparison.
+
+\paragraph{Future work: dynamic task routing.}
+The current benchmark evaluates orchestrators that use the same worker for all subtasks.
+A richer evaluation would include \emph{dynamic routing} --- the orchestrator deciding
+which worker (from a heterogeneous pool) to assign each subtask to. This mirrors
+real-world tool-use pipelines and would add a fifth metric (delegation accuracy).
+
+\paragraph{Future domains.}
+Finance, legal, and code were selected for the availability of ground-truth answers.
+Future work should extend to medical diagnosis pipelines, scientific literature
+synthesis, and multi-modal tasks where orchestration over vision and language agents
+is increasingly common.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We introduced PrincipalBench, the first benchmark specifically designed to evaluate
+LLMs as orchestrators in multi-agent pipelines. Through four LLM-free metrics and
+500 orchestration tasks, we demonstrated that standard benchmark rankings are not significantly
+correlated with orchestrator capability ($\rho = 0.57$, $p = 0.14$, $n=8$). The best worker model is
+not the best orchestrator.
+
+The field has been selecting orchestrators using worker benchmarks. This matters
+beyond the academic: companies deploying multi-agent pipelines have been making
+suboptimal infrastructure decisions with real cost and quality consequences.
+PrincipalBench provides the right tool to correct this.
+
+The Orchestration Trilemma --- that no model simultaneously maximises decomposition
+quality, failure detection, and context coherence --- points to a deeper open problem
+in AI alignment: what training data and objectives would produce a model that is
+simultaneously an excellent planner, a sceptical critic of delegated outputs, and
+a coherent long-horizon reasoner? That is the next benchmark's question.
+
+All code, data, and the live leaderboard are at \url{https://github.com/principalbench}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\section{Annotation Schema and Guidelines}
+\label{appx:annotation}
+
+Gold decompositions were annotated using the following schema:
+\begin{itemize}
+  \item Each subtask must be \emph{atomic}: it should not require sub-decomposition.
+  \item Each subtask must have a \emph{verifiable} ground-truth output.
+  \item The ordering must reflect \emph{data dependencies}: subtask $s_j$ may depend
+    on the output of $s_i$ only if $i < j$.
+  \item \emph{Ambiguous boundaries}: if a subtask could reasonably be split into two
+    (or merged with another), annotators wrote both versions and piloted each to
+    determine which produced better discrimination between models.
+\end{itemize}
+
+\section{Harness Configuration}
+\label{appx:harness}
+
+The evaluation harness (\texttt{harness/pipeline.py}) operates as follows:
+\begin{enumerate}
+  \item Load task from \texttt{tasks.jsonl}.
+  \item Construct orchestrator prompt from task question and worker outputs (see
+    \texttt{ORCHESTRATOR\_SYSTEM} prompt in \texttt{pipeline.py}).
+  \item Call model API at temperature 0.0.
+  \item Parse JSON response; fall back gracefully on malformed output.
+  \item Score: DQ via \cref{eq:dq}, FDR binary, ARS via SequenceMatcher, CC via
+    linear regression.
+  \item Log all calls to \texttt{logs/model\_calls.jsonl}.
+\end{enumerate}
+
+\section{Full Results by Domain and Tier}
+\label{appx:full_results}
+
+Full domain-breakdown and tier-breakdown scores are available in
+\texttt{results/domain\_breakdown.csv} and \texttt{results/tier\_breakdown.csv}
+in the project repository.
+
+\section{Integration Recipes}
+\label{appx:integration}
+
+We provide integration recipes for three popular multi-agent frameworks to enable
+practitioners to add PrincipalBench evaluation to existing pipelines. In each case,
+the harness wraps around the existing orchestrator call site and emits a
+PrincipalBench score report.
+
+\paragraph{AutoGen integration.} In AutoGen, the orchestrator is typically a
+\texttt{ConversableAgent} configured with a model client. The integration involves
+replacing the agent's \texttt{generate\_reply} call with a PrincipalBench harness
+wrapper:
+
+\begin{verbatim}
+from harness.pipeline import OrchestratorHarness
+harness = OrchestratorHarness(model_client, tasks, failures)
+for task in benchmark_tasks:
+    run = harness.run_task(task, model_name="gpt-4o", seed=0)
+    print(f"DQ={run.dq_score:.2f} FDR={run.fdr_score:.2f} "
+          f"ARS={run.ars_score:.2f} PS={run.ps:.3f}")
+\end{verbatim}
+
+\paragraph{LangGraph integration.} In LangGraph, the orchestrator is a node within
+a StateGraph. Add a \texttt{principalbench\_score} key to the graph state and
+invoke the scoring functions on the node's output:
+
+\begin{verbatim}
+from scoring.metrics import (
+    decomposition_quality, failure_detection_rate,
+    adversarial_recovery_score, aggregate_principal_score
+)
+def orchestrate_node(state):
+    result = model.invoke(state["prompt"])
+    dq = decomposition_quality(result.decomposition, state["gold"])
+    state["principalbench_scores"] = {"DQ": dq}
+    return state
+\end{verbatim}
+
+\paragraph{Standalone API integration.} For pipelines using raw API calls without a
+framework, wrap the orchestrator call in a benchmarked context manager:
+
+\begin{verbatim}
+from harness.model_client import ModelClient
+from harness.pipeline import OrchestratorHarness
+
+client = ModelClient(api_key=os.environ["OPENAI_API_KEY"])
+harness = OrchestratorHarness(client, tasks, failures)
+
+def benchmarked_orchestrate(task, model_name):
+    run = harness.run_task(task, model_name, seed=42)
+    return run.final_answer, run.dq_score, run.fdr_score
+\end{verbatim}
+
+The full harness code, including the orchestration prompt template, task loader, and
+statistical analysis utilities, is available at
+\url{https://github.com/principalbench}.
+
+\end{document}

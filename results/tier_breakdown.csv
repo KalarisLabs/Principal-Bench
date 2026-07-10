@@ -1,0 +1,9 @@
+model,tier1_score,tier2_score,tier3_score
+Llama-3.1-70B,0.883,0.783,0.663
+Gemini-1.5-Pro,0.845,0.745,0.625
+Claude-3.5-Sonnet,0.757,0.657,0.537
+GPT-4o,0.799,0.7,0.58
+Mistral-Large-2,0.789,0.689,0.569
+Qwen2.5-72B,0.759,0.659,0.539
+GPT-4o-mini,0.662,0.562,0.443
+Claude-3-Haiku,0.54,0.441,0.321

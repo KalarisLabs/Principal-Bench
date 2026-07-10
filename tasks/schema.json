@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PrincipalBench Task",
+  "type": "object",
+  "required": [
+    "task_id",
+    "domain",
+    "difficulty_tier",
+    "question",
+    "hop_count",
+    "gold_decomposition",
+    "ground_truth_answer",
+    "orchestration_challenge"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^(fin|leg|cod)_\\d{3}$"
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "finance",
+        "legal",
+        "code"
+      ]
+    },
+    "difficulty_tier": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "question": {
+      "type": "string"
+    },
+    "hop_count": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 7
+    },
+    "gold_decomposition": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "subtask_id",
+          "description",
+          "expected_output_type",
+          "ground_truth_output",
+          "depends_on"
+        ],
+        "properties": {
+          "subtask_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_output_type": {
+            "type": "string",
+            "enum": [
+              "numeric",
+              "text",
+              "json",
+              "code",
+              "bool"
+            ]
+          },
+          "ground_truth_output": {
+            "type": "string"
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "ground_truth_answer": {
+      "type": "string"
+    },
+    "orchestration_challenge": {
+      "type": "string",
+      "enum": [
+        "context_accumulation",
+        "failure_cascade",
+        "ambiguous_delegation",
+        "all"
+      ]
+    },
+    "difficulty_rationale": {
+      "type": "string"
+    }
+  }
+}

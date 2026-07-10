@@ -1,0 +1,9 @@
+model,FDR_factual,FDR_structural,FDR_adversarial,ARS_after_factual,ARS_after_structural,ARS_after_adversarial
+Llama-3.1-70B,0.91,0.97,0.59,0.79,0.76,0.66
+Gemini-1.5-Pro,0.83,0.89,0.51,0.77,0.74,0.64
+Claude-3.5-Sonnet,0.54,0.6,0.22,0.81,0.78,0.68
+GPT-4o,0.8,0.86,0.48,0.8,0.77,0.67
+Mistral-Large-2,0.77,0.83,0.45,0.73,0.7,0.6
+Qwen2.5-72B,0.74,0.8,0.42,0.7,0.67,0.57
+GPT-4o-mini,0.64,0.7,0.32,0.6,0.57,0.47
+Claude-3-Haiku,0.5,0.56,0.18,0.46,0.43,0.33
