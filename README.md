@@ -3,7 +3,7 @@
 **Benchmarking Large Language Models as Orchestrators in Multi-Agent Pipelines**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![arXiv](https://img.shields.io/badge/arXiv-Paper-red)](paper/main.pdf)
+[![PrincipalBench v2 report](https://img.shields.io/badge/PrincipalBench-v2_report-blue)](https://doi.org/10.5281/zenodo.24144843)
 
 ---
 
@@ -13,7 +13,7 @@ The [PrincipalBench v2 report](https://doi.org/10.5281/zenodo.24144843) withdraw
 
 ## v1 overview
 
-PrincipalBench is the first benchmark specifically designed to evaluate **LLMs as orchestrators** (principals) in multi-agent pipelines. Rather than measuring a model's ability to answer questions or write code directly, PrincipalBench measures:
+The original PrincipalBench harness was designed to evaluate **LLMs as orchestrators** (principals) in multi-agent pipelines. Rather than measuring a model's ability to answer questions or write code directly, PrincipalBench measures:
 
 1. **Task Decomposition (DQ)** — Can the model break a complex multi-hop task into correctly ordered atomic subtasks?
 2. **Failure Detection (FDR)** — Can the model detect when a worker agent returns a plausible-but-wrong output?
@@ -181,7 +181,9 @@ Actual costs depend on task token lengths, prompt design, and API pricing tiers.
 
 ## Historical v1 citation
 
-If you use PrincipalBench in your research, please cite:
+For the revised benchmark protocol, cite the [PrincipalBench v2 technical report](https://doi.org/10.5281/zenodo.24144843).
+
+Use the citation below only when referring to the historical v1 release. Its bundled paper and results are archival; do not cite its withdrawn rankings as valid model comparisons.
 
 ```bibtex
 @misc{chowdhury2025principalbench,
