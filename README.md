@@ -7,7 +7,11 @@
 
 ---
 
-## Overview
+## Version and citation status
+
+The [PrincipalBench v2 report](https://doi.org/10.5281/zenodo.24144843) withdraws the model rankings from v1 after an audit of its tasks and scoring. The instructions, model comparisons and bundled paper below describe the historical v1 harness. Use the [lab's v2 research note and PDF](https://kalarislabs.com/research/principalbench-v2-llm-orchestrator-benchmark) for the revised protocol, its reference policies and the limitations of those results.
+
+## v1 overview
 
 PrincipalBench is the first benchmark specifically designed to evaluate **LLMs as orchestrators** (principals) in multi-agent pipelines. Rather than measuring a model's ability to answer questions or write code directly, PrincipalBench measures:
 
@@ -16,7 +20,7 @@ PrincipalBench is the first benchmark specifically designed to evaluate **LLMs a
 3. **Adversarial Recovery (ARS)** — Can the model produce the correct final answer after catching a worker failure?
 4. **Context Coherence (CC)** — Does the model maintain coherent context across many pipeline hops?
 
-## Key Finding
+## Historical v1 comparison (withdrawn)
 
 **The best worker model is not the best orchestrator.** Models that dominate SWE-Bench (Claude-3.5-Sonnet #1, GPT-4o #2) fall to ranks #3 and #4 in PrincipalBench, while Llama-3.1-70B achieves the highest PrincipalScore (0.785). The Spearman rank correlation between SWE-Bench and PrincipalBench is ρ = 0.57 (p = 0.14).
 
@@ -175,7 +179,7 @@ Running the full benchmark (500 tasks × 8 models × 3 seeds = 12,000 calls) cos
 
 Actual costs depend on task token lengths, prompt design, and API pricing tiers. Use `test/run_test.py --model <model> --num-tasks 5` to estimate your costs before running the full benchmark.
 
-## Citation
+## Historical v1 citation
 
 If you use PrincipalBench in your research, please cite:
 
